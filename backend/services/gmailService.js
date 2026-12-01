@@ -19,6 +19,32 @@ function createTransporter() {
   });
 }
 
+async function sendViaBrevo({ to, subject, text, fromName, fromEmail }) {
+  const apiKey = process.env.BREVO_API_KEY;
+  if (!apiKey) return false;
+
+  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'api-key': apiKey,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      sender: { name: fromName, email: fromEmail },
+      to: [{ email: to }],
+      subject,
+      textContent: text,
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Brevo error: ${errText}`);
+  }
+  return true;
+}
+
 function renderTemplate(template, vars) {
   return String(template || '')
     .replace(/\{\{name\}\}/g, vars.name || 'Team Member')
@@ -29,12 +55,13 @@ function renderTemplate(template, vars) {
 }
 
 export async function sendPollNotificationEmails(poll, eventType = 'published') {
-  const transporter = createTransporter();
-  if (!transporter) {
+  const useBrevo = Boolean(process.env.BREVO_API_KEY);
+  const transporter = useBrevo ? null : createTransporter();
+  if (!useBrevo && !transporter) {
     return {
       sent: 0,
       skipped: true,
-      reason: 'GMAIL_USER or GMAIL_APP_PASSWORD is not configured in .env',
+      reason: 'BREVO_API_KEY or GMAIL_USER/GMAIL_APP_PASSWORD is not configured',
     };
   }
 
@@ -74,12 +101,20 @@ export async function sendPollNotificationEmails(poll, eventType = 'published') 
     };
 
     try {
-      await transporter.sendMail({
-        from: `"${fromName}" <${process.env.GMAIL_USER}>`,
-        to: emp.email,
-        subject: renderTemplate(defaultSubject, vars),
-        text: renderTemplate(defaultBody, vars),
-      });
+      const subject = renderTemplate(defaultSubject, vars);
+      const text = renderTemplate(defaultBody, vars);
+      const fromEmail = process.env.BREVO_SENDER_EMAIL || process.env.GMAIL_USER;
+
+      if (useBrevo) {
+        await sendViaBrevo({ to: emp.email, subject, text, fromName, fromEmail });
+      } else {
+        await transporter.sendMail({
+          from: `"${fromName}" <${process.env.GMAIL_USER}>`,
+          to: emp.email,
+          subject,
+          text,
+        });
+      }
       sent += 1;
     } catch (err) {
       errors.push({ email: emp.email, error: err.message });
@@ -90,12 +125,25 @@ export async function sendPollNotificationEmails(poll, eventType = 'published') 
 }
 
 export async function sendTestGmail(toEmail) {
-  const transporter = createTransporter();
-  if (!transporter) {
-    throw new Error('GMAIL_USER or GMAIL_APP_PASSWORD is not configured in backend .env');
+  const fromName = process.env.GMAIL_FROM_NAME || 'Axiler Poll System';
+  const fromEmail = process.env.BREVO_SENDER_EMAIL || process.env.GMAIL_USER;
+
+  if (process.env.BREVO_API_KEY) {
+    await sendViaBrevo({
+      to: toEmail,
+      subject: 'Axiler Poll System — Email Integration Test',
+      text: 'Your Brevo email integration is configured and working!',
+      fromName,
+      fromEmail,
+    });
+    return { ok: true };
   }
 
-  const fromName = process.env.GMAIL_FROM_NAME || 'Axiler Poll System';
+  const transporter = createTransporter();
+  if (!transporter) {
+    throw new Error('BREVO_API_KEY or GMAIL_USER/GMAIL_APP_PASSWORD is not configured');
+  }
+
   await transporter.sendMail({
     from: `"${fromName}" <${process.env.GMAIL_USER}>`,
     to: toEmail,
